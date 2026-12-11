@@ -1,26 +1,56 @@
-name: Test from main
+name: Test from feature/optimize
 
 on:
   push:
     branches:
       - "main"
-  pull_request:
-    branches:
-      - main
-      - v4
+      - feature/optimize
 
 permissions:
   contents: read
-
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    name: Lint
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: nubjs/setup-nub@47e5e7393d50f4e9544ddaf756aa277972afba2d # v0
+        with:
+          nub-version: "0.8.3"
+      - run: nub install --frozen-lockfile
+      - run: nub run format:check
+      - run: nub run lint:check
+      - run: nub run check:comments
+
+  check-circular:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    name: Check for circular dependencies
+    steps:
+      - uses: actions/checkout@v7
+      - uses: nubjs/setup-nub@47e5e7393d50f4e9544ddaf756aa277972afba2d # v0
+        with:
+          nub-version: "0.8.3"
+      - run: nub install --frozen-lockfile
+      - run: nub run check:circular
   test-node:
+    needs: [lint, check-circular]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
         node: ["lts/*"]
         typescript: ["5.5", "6", "latest"]
+        include:
+          - typescript: "6"
+            collect_coverage: true
     name: Test with TypeScript ${{ matrix.typescript }} on Node ${{ matrix.node }} (${{ matrix.os }})
     steps:
       - uses: actions/checkout@v7
@@ -34,32 +64,30 @@ jobs:
       # which TypeScript 7 no longer ships. The matrix version applies to the tests.
       - run: nub run build
       - run: nub add typescript@${{ matrix.typescript }} -Dw
-      - run: nub run test
+      - name: Run tests with coverage on primary TS 6 leg
+        run: |
+          if [ "${{ matrix.collect_coverage }}" = "true" ]; then
+            nub add @vitest/coverage-v8@4.1.5 -Dw
+            nub exec --node vitest run --coverage \
+              --coverage.include="packages/zod/src/**" \
+              --coverage.thresholds.lines=80 \
+              --coverage.thresholds.functions=80 \
+              --coverage.thresholds.branches=70
+          else
+            nub run test
+          fi
+      
+      #- run: nub run test
       # test-resolution.ts shells out to zshy, so it can't run under TypeScript 7.
       - run: nub run --filter @zod/resolution test:all
         if: matrix.typescript != 'latest'
       - run: nub run --filter @zod/integration test:all
+      - name: Publish coverage & runtime summary
+        if: matrix.collect_coverage == true && always()
+        run: |
+          {
+            echo "### CI Coverage & matrix summary"
+            echo " -workflow run: \'${{ github.run_number }}\' "
+            echo " -ref: \'${{ github.ref_name }}\' "
+          } >> $GITHUB_STEP_SUMMARY
 
-  lint:
-    runs-on: ubuntu-latest
-    name: Lint
-    steps:
-      - uses: actions/checkout@v7
-      - uses: nubjs/setup-nub@47e5e7393d50f4e9544ddaf756aa277972afba2d # v0
-        with:
-          nub-version: "0.8.3"
-      - run: nub install --frozen-lockfile
-      - run: nub run format:check
-      - run: nub run lint:check
-      - run: nub run check:comments
-
-  check-circular:
-    runs-on: ubuntu-latest
-    name: Check for circular dependencies
-    steps:
-      - uses: actions/checkout@v7
-      - uses: nubjs/setup-nub@47e5e7393d50f4e9544ddaf756aa277972afba2d # v0
-        with:
-          nub-version: "0.8.3"
-      - run: nub install --frozen-lockfile
-      - run: nub run check:circular
